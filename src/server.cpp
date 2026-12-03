@@ -4,6 +4,7 @@
 #include <vector>
 #include <algorithm>
 using namespace std;
+using namespace chat::protocol;
 
 TcpServer::TcpServer(const std::string &ip, int port)
     : ip_(ip), port_(port), listen_fd(-1), epfd_(-1), is_running(false)
