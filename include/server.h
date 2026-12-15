@@ -16,8 +16,13 @@
 #include <map>
 #include <memory>
 #include <vector>
+#include <deque>
+#include <unordered_map>
 #include <mutex>
+
 #include "protocol.h"
+#include "connection_receive_state.h"
+#include "serial_frame_dispatcher.h"
 
 class DataBase;
 class ThreadPool;
@@ -30,6 +35,17 @@ private:
     int listen_fd; // sfd
     int epfd_;
     bool is_running;
+
+    struct ConnectionRuntime {
+        std::unique_ptr<chat::receive::ConnectionReceiveState> receive;
+        // 必须通过 SerialFrameDispatcher::Create() 创建，禁止栈对象或裸 new
+        std::shared_ptr<chat::receive::SerialFrameDispatcher> dispatcher;
+        bool closing = false;
+    };
+
+    // 只允许 epoll 主线程创建、读取、删除该映射
+    // worker 只能拿到 shared_ptr 和已经复制好的 Frame，不直接操作这个 map
+    std::unordered_map<int,std::shared_ptr<ConnectionRuntime>> m_connections;
 
     std::unique_ptr<DataBase> m_db;       // 数据库对象
     std::unique_ptr<ThreadPool> m_threadPool;   // 线程池
@@ -56,6 +72,11 @@ private:
     void HandleClientInfo(int fd);
     bool HandleNewConnection();
     void RemoveClient(int fd);
+
+    std::shared_ptr<ConnectionRuntime> FindOrCreateConnection(int fd);
+    void DispatchFrame(int fd, std::shared_ptr<ConnectionRuntime> connection,
+                       chat::protocol::Frame&& frame);
+    void CloseConnection(int fd);
 
     void HandleLogin(int fd, const char *data, int len);
     void HandleRegister(int fd, const char *data, int len);

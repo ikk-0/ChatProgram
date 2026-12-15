@@ -20,6 +20,7 @@ add_executable(chat_server
     src/server.cpp
     src/database.cpp
     src/threadpool.cpp
+    src/frame_decoder.cpp
 )
 
 # 链接库

@@ -4,7 +4,6 @@
 #include <vector>
 #include <algorithm>
 using namespace std;
-using namespace chat::protocol;
 
 TcpServer::TcpServer(const std::string &ip, int port)
     : ip_(ip), port_(port), listen_fd(-1), epfd_(-1), is_running(false)
@@ -410,84 +409,104 @@ bool TcpServer::StartListen()
     return true;
 }
 
+shared_ptr<TcpServer::ConnectionRuntime> TcpServer::FindOrCreateConnection(int fd)
+{
+    // 这段只允许在 epoll 主线程访问。不要把该映射直接暴露给业务线程
+    auto it = m_connections.find(fd);
+    if(it != m_connections.end()){
+        return it->second;
+    }
+
+    auto connection = std::make_shared<TcpServer::ConnectionRuntime>(); // dispatcher延迟绑定，暂不进行初始化
+    //创建它的 Lambda 需要捕获当前 connection 的 weak_ptr，这需要按照严格的代码顺序来（先有 connection，获取 weak_ptr，再创建 dispatcher）
+    connection->receive = std::make_unique<chat::receive::ConnectionReceiveState>();
+    connection->closing = false;
+    /* 正确所有权：
+    1. dispatcher 由 shared_ptr 管理，Push 内部捕获自己的 shared_ptr。
+    2. handler_ 不捕获 connection 的 shared_ptr，避免永久循环引用。
+    3. handler_ 使用 weak_ptr 在真正执行时确认连接仍然有效*/
+    std::weak_ptr<TcpServer::ConnectionRuntime> weakConnection = connection;
+    /*这里weak_ptr其实是起一个监视连接状态的作用，并且中途断连，也能够及时lock提升保证当前任务执行完成了再进行断连处理，
+    不造成数据丢失,同时不会相互引用(后续handle会引用connection，回指，与dispatcher相互引用，所以用弱引用)造成锁死*/
+    connection->dispatcher = chat::receive::SerialFrameDispatcher::Create(
+        [this](std::function<void()> task){
+            /*TcpServer（服务器本体）和 m_threadPool（线程池）必须活得比所有已经投递出去的任务都要久。绝不能任务还在队列里，线程池就解散了，那样任务会直接崩溃。
+            现在捕获的是 [this]（裸指针）。未来得把线程池也改成用 weak_ptr 管理。这样如果线程池解散了，Lambda 在 lock 的时候就能发现，直接安全退出，不会因为用裸指针而崩溃
+            当前 ThreadPool::submit 返回 void，无法报告线程池已停止。
+            这一步先返回 true；后续应改成 bool submit(...) 并返回真实结果。*/
+            m_threadPool->submit(std::move(task)); // 将任务提交到线程池
+            return true;
+        },
+        [weakConnection,fd](chat::protocol::Frame&& frame){
+            auto current = weakConnection.lock(); // 产生了一个局部的 std::shared_ptr<ConnectionRuntime> current。这是一个局部变量，它被分配在栈内存上，只有离开作用域就会被析构。此时只是暂时的相互持有引用
+            if(!current || current->closing == true){
+                return;
+            }
+            // 这里调用按帧类型分发业务。fd 仍必须结合连接身份校验，
+            // 因为 fd 可能在断开后被系统复用
+        });
+    m_connections.emplace(fd,connection); // 插入新的连接
+    return connection;
+}   
+
 void TcpServer::HandleClientInfo(int fd)
 {
-     cout << "HandleClientInfo called for fd=" << fd << endl;
-    
-    char buffer[4096];
-    int n = recv(fd, buffer, sizeof(buffer), 0);
-    
-    cout << "recv returned: " << n << ", errno=" << errno << endl; 
-    
-    if (n <= 0)
-    {
-        if (n == 0)
-        {
-            cout << "Client disconnected (fd=" << fd << ")" << endl;
+    auto connection = FindOrCreateConnection(fd);
+    if(!connection || connection->closing) return;
+
+    // 每次 epoll 事件都把内核接收缓冲区读空。读取块大小不是帧上限。
+    for(;;){
+        std::uint8_t buffer[4096];
+        errno = 0; // 全局错误码变量,一个由操作系统（内核）维护的“诊断结果”，用来记录最近一次系统调用或库函数失败的具体原因
+        const int n = recv(fd,buffer,sizeof(buffer),0);
+
+        // 读空内核缓冲区（recv 循环）
+        if(n > 0){
+            if(connection->receive->ConsumeRecvResult(
+                n,0,buffer,static_cast<std::size_t>(n)) 
+                != chat::receive::ReceiveAction::Continue) { // 发生错误
+                CloseConnection(fd);
+                return;
+            }
+            continue;
         }
-        else
-        {
-            cerr << "recv error (fd=" << fd << ")" << endl;
+
+        if(n == 0){
+            CloseConnection(fd);
+            return;
         }
-        RemoveClient(fd);
+
+        const int errorCode = errno; // errno可能会被覆盖
+        if(errorCode == EINTR) continue;
+        if(errorCode == EAGAIN || errorCode == EWOULDBLOCK) break;
+
+        CloseConnection(fd);
         return;
     }
 
-    if (n < 5)
-    {
-        cerr << "Message too short" << endl;
+    // 拆包 把所有凑成完整包的帧，全部切出来，放进 pendingFrames_ 队列里
+    if(connection->receive->DrainFrames() 
+        != chat::receive::ReceiveAction::WaitForMore){ // 发生错误
+        CloseConnection(fd);
         return;
     }
 
-    // 解析消息头（快速操作，主线程做）
-    uint32_t totalLen = ntohl(*(uint32_t *)buffer);
-    uint8_t msgType = buffer[4];
-
-    if (n < (int)(4 + totalLen))
-    {
-        cerr << "Incomplete message" << endl;
-        return;
-    }
-
-    // 复制数据（因为 buffer 是局部变量，工作线程执行时可能已被覆盖）
-    char* msgData = new char[totalLen - 1];
-    memcpy(msgData, buffer + 5, totalLen - 1);
-    int dataLen = totalLen - 1;
-
-    // 提交到线程池处理业务逻辑
-    m_threadPool->submit([this, fd, msgType, msgData, dataLen]() {
-        switch (msgType)
-        {
-        case MSG_LOGIN_REQ:
-            if (dataLen >= sizeof(LoginRequest))
-            {
-                HandleLogin(fd, msgData, dataLen);
-            }
-            break;
-        case MSG_REGISTER_REQ:
-            if (dataLen >= sizeof(RegisterRequest))
-            {
-                HandleRegister(fd, msgData, dataLen);
-            }
-            break;
-        case MSG_CHAT:
-            HandleChat(fd, msgData, dataLen);
-            break;
-        case MSG_PRIVATE_CHAT:
-            if (dataLen >= sizeof(PrivateChat))
-            {
-                HandlePrivateChat(fd, msgData, dataLen);
-            }
-            break;
-        default:
-            cerr << "Unknown message type: " << (int)msgType << endl;
-            break;
+    // 交接给业务线程池（PopFrame + Push）
+    // 不能把每个 frame 直接扔进线程池，否则同一 fd 的登录和聊天会乱序。
+    // dispatcher 在内部(workerScheduled_)保证每连接最多一个已提交 worker，并按 Push 顺序执行。
+    chat::protocol::Frame frame;
+    while(connection->receive->PopFrame(frame)){
+        if(!connection->dispatcher->Push(std::move(frame))){
+            CloseConnection(fd);
+            return;
         }
-        delete[] msgData;  // 释放复制的数据
-    });
-    
-    // 主线程立即返回，继续处理下一个事件
+    }
 }
+// CloseConnection 必须先把连接标记为 closing，再关闭 dispatcher：
+// connection->closing = true;
+// connection->dispatcher->Close();
+// 然后删除 epoll 注册、关闭 socket、从 m_connections 删除映射。
+
 
 bool TcpServer::HandleNewConnection()
 {

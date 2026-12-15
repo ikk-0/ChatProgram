@@ -1,3 +1,5 @@
+/*分帧解码器，解析消息头，分析消息类型，若消息体完整接收，就把消息体存进
+frame结构体中的容器中。解决 TCP 流式传输的边界问题*/
 #ifndef CHAT_FRAME_DECODER_H
 #define CHAT_FRAME_DECODER_H
 
