@@ -6,7 +6,9 @@
 #include <condition_variable>
 #include <cstddef>
 #include <deque>
+#include <exception>
 #include <functional>
+#include <memory>
 #include <mutex>
 
 namespace chat::receive{
@@ -37,6 +39,10 @@ public:
 
     // 连接关闭时停止接收新帧并丢弃待处理帧。
     void Close();
+
+    // 等待当前已提交的 worker 完全退出。
+    // 必须在 Close() 后由 epoll 主线程调用，不能在 handler 内部调用。
+    void WaitForIdle();
 
     std::size_t pendingCount() const;
     bool closed() const;

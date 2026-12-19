@@ -1,13 +1,15 @@
 #include "connection_receive_state.h"
 
 #include <cerrno>
+#include <utility>
 
 namespace chat::receive
 {
     ConnectionReceiveState::ConnectionReceiveState(
         std::size_t maxBufferedBytes,
-        std::size_t maxPendingFrams) : maxPendingFrames_(maxPendingFrams),
-                                       decoder_(maxBufferedBytes) {}
+        std::size_t maxPendingFrams) 
+        : maxPendingFrames_(maxPendingFrams),
+          decoder_(maxBufferedBytes) {}
 
     ReceiveAction ConnectionReceiveState::ConsumeRecvResult(
         int recvBytes,

@@ -10,13 +10,13 @@
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <sys/epoll.h>
-#include <fcntl.h>  
+#include <fcntl.h>
 #include <errno.h>
 #include <signal.h>
 #include <map>
 #include <memory>
 #include <vector>
-#include <deque>
+#include <atomic>
 #include <unordered_map>
 #include <mutex>
 
@@ -40,7 +40,8 @@ private:
         std::unique_ptr<chat::receive::ConnectionReceiveState> receive;
         // 必须通过 SerialFrameDispatcher::Create() 创建，禁止栈对象或裸 new
         std::shared_ptr<chat::receive::SerialFrameDispatcher> dispatcher;
-        bool closing = false;
+        // 主线程关闭连接时写，worker 回调入口读取。
+        std::atomic<bool> closing{false};
     };
 
     // 只允许 epoll 主线程创建、读取、删除该映射

@@ -50,6 +50,7 @@ namespace chat::receive
         if (!shouldSchedule)
             return true;
 
+        // 任务持有 dispatcher 强引用，避免对象在排队期间被释放。
         const bool posted = post_([self = std::move(self)]{
             self->Drain();
         });
@@ -99,6 +100,21 @@ namespace chat::receive
             frames_.clear();
         }
         idle_.notify_all();
+    }
+
+    void SerialFrameDispatcher::WaitForIdle()
+    {   // 边界情况
+        // 如果任务已提交，排入线程池但尚未开始执行，worker仍会在后续运行中执行 Drain()拿到任务，
+        // 但此时主线程决定关闭连接（设置 closed_ = true，清空队列），worker刚拿到这个任务，
+        // 看到 closed_ 就清除 workerScheduled_，进入Drain()后直接走关闭流程，因此这里不会永久等待。
+        /* 即，在“任务已入池但未运行”的边界情况下：任务仍然会被 Worker 取走，但 Drain()
+        看到 closed_ == true 后会立刻放弃业务处理、清理 workerScheduled_ 并退出；
+        主线程必须通过 WaitForIdle() 等这个空跑任务结束，确认没有任何 Worker 还会碰
+        这个连接，之后才能关闭 fd、释放连接资源。
+        */
+        std::unique_lock<std::mutex> lock(mutex_);
+        //为防止虚假唤醒，需要循环处理，传 Lambda 的版本内部自动做`while` 循环，更安全、更简洁
+        idle_.wait(lock,[this]{ return !workerScheduled_;}); 
     }
 
     std::size_t SerialFrameDispatcher::pendingCount() const

@@ -21,6 +21,8 @@ add_executable(chat_server
     src/database.cpp
     src/threadpool.cpp
     src/frame_decoder.cpp
+    src/connection_receive_state.cpp
+    src/serial_frame_dispatcher.cpp
 )
 
 # 链接库
