@@ -17,10 +17,10 @@ public:
     // 析构函数：停止所有线程
     ~ThreadPool();
     
-    // 提交任务（线程安全）
-    void submit(std::function<void()> task);
+    // 提交任务,返回 false 表示线程池已经停止，任务没有被接收。
+    bool submit(std::function<void()> task);
     
-    // 停止线程池
+    // 停止线程池,只停止一次，并等待已接收任务完成。
     void stop();
 
 private:

@@ -5,6 +5,8 @@
 #include <algorithm>
 using namespace std;
 
+extern std::atomic<bool> g_stop_requested;
+
 TcpServer::TcpServer(const std::string &ip, int port)
     : ip_(ip), port_(port), listen_fd(-1), epfd_(-1), is_running(false)
 {
@@ -284,13 +286,6 @@ void TcpServer::HandlePrivateChat(int fd, const char *data, int len)
 
     cout << "Private chat from " << sender << " to " << target << ": " << chat->content << endl;
 
-    cout << "Raw to_user: ";
-    for (int i = 0; i < 32; i++) {
-        cout << hex << (int)(unsigned char)chat->to_user[i] << " ";
-    }
-    cout << dec << endl;
-
-
     int targetFd = GetUserFd(target);
     if (targetFd != -1)
     {
@@ -431,8 +426,7 @@ shared_ptr<TcpServer::ConnectionRuntime> TcpServer::FindOrCreateConnection(int f
     connection->dispatcher = chat::receive::SerialFrameDispatcher::Create(
         [this](std::function<void()> task){
             if(!m_threadPool) return false;
-            m_threadPool->submit(std::move(task)); // 将任务提交到线程池
-            return true;
+            return m_threadPool->submit(std::move(task)); // 将任务提交到线程池
         },
         [this,weakConnection,fd](chat::protocol::Frame&& frame){
             auto current = weakConnection.lock(); // 产生了一个局部的 std::shared_ptr<ConnectionRuntime> current。这是一个局部变量，它被分配在栈内存上，只有离开作用域就会被析构。此时只是暂时的相互持有引用
@@ -446,10 +440,23 @@ shared_ptr<TcpServer::ConnectionRuntime> TcpServer::FindOrCreateConnection(int f
     return connection;
 }   
 
+std::shared_ptr<TcpServer::ConnectionRuntime> TcpServer::FindConnection(int fd)
+{
+    auto it = m_connections.find(fd);
+    if(it == m_connections.end()){
+        return nullptr;
+    }
+    return it->second;
+}
+
+
 void TcpServer::HandleClientInfo(int fd)
 {
-    auto connection = FindOrCreateConnection(fd);
-    if(!connection || connection->closing) return;
+    auto connection = FindConnection(fd);
+    if(!connection || connection->closing.load()){
+        CloseConnection(fd);
+        return;
+    }
 
     // 每次 epoll 事件都把内核接收缓冲区读空。读取块大小不是帧上限。
     for(;;){
@@ -641,7 +648,11 @@ void TcpServer::CloseConnection(int fd)
     }
 
     auto connection = it->second;
-    if(connection->closing.exchange(true)){
+    if(connection->closing.exchange(true)){ //exchange:1.原子地把 closing 设置为 true；2.返回修改前的旧值。
+        return;
+    }
+
+     if (connection->receive) {
         connection->receive->Reset();
     }
 
@@ -714,7 +725,7 @@ bool TcpServer::Run()
     is_running = true;
     while (is_running)
     {
-        int num = epoll_wait(epfd_, evs, evs_size, -1);
+        int num = epoll_wait(epfd_, evs, evs_size, 1000);
         cout << "epoll_wait returned " << num << " events" << endl; 
         if (num == -1)
         {
@@ -723,6 +734,7 @@ bool TcpServer::Run()
             cerr << "epoll_wait error: " << strerror(errno) << endl;
             break;
         }
+        if(g_stop_requested.load()) break;
 
         for (int i = 0; i < num; i++)
         {

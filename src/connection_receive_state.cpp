@@ -99,7 +99,7 @@ namespace chat::receive
 
     bool ConnectionReceiveState::PopFrame(chat::protocol::Frame& frame){
         if(pendingFrames_.empty()) return false;
-        frame = pendingFrames_.front();
+        frame = std::move(pendingFrames_.front());
         pendingFrames_.pop_front();
         return true;
     }

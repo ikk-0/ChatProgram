@@ -75,6 +75,7 @@ private:
     void RemoveClient(int fd);
 
     std::shared_ptr<ConnectionRuntime> FindOrCreateConnection(int fd);
+    std::shared_ptr<TcpServer::ConnectionRuntime> TcpServer::FindConnection(int fd);
     void DispatchFrame(int fd, std::shared_ptr<ConnectionRuntime> connection,
                        chat::protocol::Frame&& frame);
     void CloseConnection(int fd);
