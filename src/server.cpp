@@ -96,7 +96,7 @@ bool TcpServer::Init()
 bool TcpServer::InitDatabase()
 {
     m_db = make_unique<DataBase>();
-    return m_db->Init("localhost", "root", "1234", "chat", 3306);
+    return m_db->Init("192.168.188.111", "root", "123456", "tcp_chat", 3306);
 }
 
 void TcpServer::SendResponse(int fd, uint8_t msgType, const char *data, int len)
