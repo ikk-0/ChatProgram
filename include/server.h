@@ -24,6 +24,8 @@
 #include "connection_receive_state.h"
 #include "serial_frame_dispatcher.h"
 
+extern std::atomic<bool> g_stop_requested;
+
 class DataBase;
 class ThreadPool;
 
@@ -75,7 +77,7 @@ private:
     void RemoveClient(int fd);
 
     std::shared_ptr<ConnectionRuntime> FindOrCreateConnection(int fd);
-    std::shared_ptr<TcpServer::ConnectionRuntime> TcpServer::FindConnection(int fd);
+    std::shared_ptr<ConnectionRuntime> FindConnection(int fd);
     void DispatchFrame(int fd, std::shared_ptr<ConnectionRuntime> connection,
                        chat::protocol::Frame&& frame);
     void CloseConnection(int fd);

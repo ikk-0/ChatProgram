@@ -29,8 +29,12 @@ bool ThreadPool::submit(std::function<void()> task)
 
 void ThreadPool::stop()
 {
-    if(!running) return;
-    running = false;
+    {
+        std::lock_guard<std::mutex> lock(queue_mutex);
+        if(!running.exchange(false)){
+            return;
+        }
+    }
     condition.notify_all();
 
     // 等待线程结束并回收资源
@@ -44,14 +48,14 @@ void ThreadPool::stop()
 }
 
 void ThreadPool::workerLoop() {
-    while (running) {
+    while (true) {
         std::function<void()> task;
  
         {
             std::unique_lock<std::mutex> lock(queue_mutex);
             // 等待任务到来，或者线程池停止
             condition.wait(lock, [this] {
-                return !tasks.empty() || !running;
+                return !tasks.empty() || !running.load();
             });
             
             // 如果停止且没有任务，退出

@@ -22,7 +22,7 @@ namespace chat::receive{
     public:
         explicit ConnectionReceiveState(
             std::size_t maxBufferedBytes = chat::protocol::kMaxFrameSize * 2U,
-            std::size_t maxPendingFrams = 64U);
+            std::size_t maxPendingFrames = 64U);
 
         // 处理一次Recv的结果
         // >0 追加数据; =0 对端关闭 ; <0 传入error

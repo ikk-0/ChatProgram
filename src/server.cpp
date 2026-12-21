@@ -5,8 +5,6 @@
 #include <algorithm>
 using namespace std;
 
-extern std::atomic<bool> g_stop_requested;
-
 TcpServer::TcpServer(const std::string &ip, int port)
     : ip_(ip), port_(port), listen_fd(-1), epfd_(-1), is_running(false)
 {
