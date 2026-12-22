@@ -3,7 +3,7 @@
 #include <signal.h>
 using namespace std;
 
-#define SER_PORT 8888
+#define SER_PORT 8880
 #define SER_IP "0.0.0.0" //192.168.233.129
 
 std::atomic<bool> g_stop_requested{false};
